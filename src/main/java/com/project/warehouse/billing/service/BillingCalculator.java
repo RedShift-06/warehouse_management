@@ -1,6 +1,7 @@
 package com.project.warehouse.billing.service;
 
 import com.project.warehouse.billing.service.BillingLine.BillingLineType;
+import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -9,6 +10,7 @@ import java.util.Objects;
 
 // storage = pallet-days * storage rate
 // handling = (pallets in + pallets out) * handling rate
+@Component
 public class BillingCalculator {
 
     static final int SCALE = 3; // millimes
