@@ -5,6 +5,10 @@ import com.project.warehouse.outbound.dto.CreateExitRequestRequest.LineRequest;
 import com.project.warehouse.outbound.dto.ExitRequestResponse;
 import com.project.warehouse.outbound.dto.ExitRequestResponse.PickingLineResponse;
 import com.project.warehouse.outbound.dto.LinkAppointmentRequest;
+import com.project.warehouse.outbound.dto.ReportAnomalyRequest;
+import com.project.warehouse.outbound.port.InboundPort;
+import com.project.warehouse.outbound.port.InboundPort.AppointmentInfo;
+import com.project.warehouse.outbound.port.InboundPort.AppointmentType;
 import com.project.warehouse.outbound.entity.ExitRequest;
 import com.project.warehouse.outbound.entity.ExitRequestLine;
 import com.project.warehouse.outbound.entity.ExitRequestStatus;
@@ -49,12 +53,16 @@ class ExitRequestServiceTest {
     @Mock
     private StockPort stockPort;
 
+    @Mock
+    private InboundPort inboundPort;
+
     private ExitRequestService service;
 
     @BeforeEach
     void setUp() {
         Clock clock = Clock.fixed(TODAY.atStartOfDay(ZoneId.systemDefault()).toInstant(), ZoneId.systemDefault());
-        service = new ExitRequestService(repository, stockPort, new FefoPicker(), new ExitRequestMapper(), clock);
+        service = new ExitRequestService(repository, stockPort, inboundPort, new FefoPicker(),
+                new ExitRequestMapper(), clock);
     }
 
     private ExitRequest request(ExitRequestStatus status, ExitRequestLine... lines) {
@@ -76,6 +84,7 @@ class ExitRequestServiceTest {
 
     private static PickingLine pickingLine(int pallets) {
         PickingLine p = new PickingLine();
+        p.setId(UUID.randomUUID());
         p.setLotId(UUID.randomUUID());
         p.setLotNumber("L");
         p.setExpiryDate(TODAY.plusDays(10));
@@ -260,11 +269,122 @@ class ExitRequestServiceTest {
         ExitRequest e = request(ExitRequestStatus.VALIDATED);
         UUID appointment = UUID.randomUUID();
         UUID truck = UUID.randomUUID();
+        when(inboundPort.findAppointment(appointment))
+                .thenReturn(Optional.of(appointment(appointment, CLIENT, AppointmentType.OUT)));
 
         ExitRequestResponse response = service.linkAppointment(e.getId(), new LinkAppointmentRequest(appointment, truck));
 
         assertThat(response.appointmentId()).isEqualTo(appointment);
         assertThat(response.truckId()).isEqualTo(truck);
+    }
+
+    @Test
+    void linkAppointmentRefusesAnInboundAppointment() {
+        ExitRequest e = request(ExitRequestStatus.VALIDATED);
+        UUID appointment = UUID.randomUUID();
+        when(inboundPort.findAppointment(appointment))
+                .thenReturn(Optional.of(appointment(appointment, CLIENT, AppointmentType.IN)));
+
+        assertThatThrownBy(() -> service.linkAppointment(e.getId(), new LinkAppointmentRequest(appointment, null)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("sortie");
+    }
+
+    @Test
+    void linkAppointmentRefusesAnotherClientsAppointment() {
+        ExitRequest e = request(ExitRequestStatus.VALIDATED);
+        UUID appointment = UUID.randomUUID();
+        when(inboundPort.findAppointment(appointment))
+                .thenReturn(Optional.of(appointment(appointment, UUID.randomUUID(), AppointmentType.OUT)));
+
+        assertThatThrownBy(() -> service.linkAppointment(e.getId(), new LinkAppointmentRequest(appointment, null)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("autre client");
+    }
+
+    @Test
+    void linkUnknownAppointmentThrowsNotFound() {
+        ExitRequest e = request(ExitRequestStatus.VALIDATED);
+        UUID appointment = UUID.randomUUID();
+        when(inboundPort.findAppointment(appointment)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.linkAppointment(e.getId(), new LinkAppointmentRequest(appointment, null)))
+                .isInstanceOf(NotFoundException.class);
+    }
+
+    private static AppointmentInfo appointment(UUID id, UUID client, AppointmentType type) {
+        return new AppointmentInfo(id, client, type, TODAY.plusDays(1).atTime(10, 0));
+    }
+
+    // ---------- picking confirmation (BF-52) ----------
+
+    @Test
+    void confirmPickingMarksTheLineAsPicked() {
+        ExitRequest e = request(ExitRequestStatus.PREPARING);
+        PickingLine line = pickingLine(3);
+        e.addPickingLine(line);
+
+        service.confirmPicking(e.getId(), line.getId());
+
+        assertThat(line.isPicked()).isTrue();
+    }
+
+    @Test
+    void reportAnomalyKeepsTheLineNotPicked() {
+        ExitRequest e = request(ExitRequestStatus.PREPARING);
+        PickingLine line = pickingLine(3);
+        line.setPicked(true);
+        e.addPickingLine(line);
+
+        service.reportAnomaly(e.getId(), line.getId(), new ReportAnomalyRequest("palette endommagée"));
+
+        assertThat(line.isPicked()).isFalse();
+        assertThat(line.getAnomaly()).isEqualTo("palette endommagée");
+    }
+
+    @Test
+    void anomalyNeedsAReason() {
+        assertThatThrownBy(() -> service.reportAnomaly(UUID.randomUUID(), UUID.randomUUID(),
+                new ReportAnomalyRequest("  ")))
+                .isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
+    void confirmPickingOnlyDuringPreparation() {
+        ExitRequest e = request(ExitRequestStatus.VALIDATED);
+        PickingLine line = pickingLine(3);
+        e.addPickingLine(line);
+
+        assertThatThrownBy(() -> service.confirmPicking(e.getId(), line.getId()))
+                .isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
+    void cannotBeReadyWhileALineIsNotPicked() {
+        ExitRequest e = request(ExitRequestStatus.PREPARING);
+        PickingLine done = pickingLine(3);
+        done.setPicked(true);
+        e.addPickingLine(done);
+        e.addPickingLine(pickingLine(2));
+
+        assertThatThrownBy(() -> service.markReady(e.getId()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("1 ligne");
+        assertThat(e.getStatus()).isEqualTo(ExitRequestStatus.PREPARING);
+    }
+
+    @Test
+    void readyOnceEveryLineIsConfirmed() {
+        ExitRequest e = request(ExitRequestStatus.PREPARING);
+        PickingLine a = pickingLine(3);
+        PickingLine b = pickingLine(2);
+        e.addPickingLine(a);
+        e.addPickingLine(b);
+
+        service.confirmPicking(e.getId(), a.getId());
+        service.confirmPicking(e.getId(), b.getId());
+
+        assertThat(service.markReady(e.getId()).status()).isEqualTo(ExitRequestStatus.READY);
     }
 
     @Test

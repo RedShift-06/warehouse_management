@@ -3,6 +3,10 @@ package com.project.warehouse.outbound.service;
 import com.project.warehouse.outbound.dto.CreateExitRequestRequest;
 import com.project.warehouse.outbound.dto.ExitRequestResponse;
 import com.project.warehouse.outbound.dto.LinkAppointmentRequest;
+import com.project.warehouse.outbound.dto.ReportAnomalyRequest;
+import com.project.warehouse.outbound.port.InboundPort;
+import com.project.warehouse.outbound.port.InboundPort.AppointmentInfo;
+import com.project.warehouse.outbound.port.InboundPort.AppointmentType;
 import com.project.warehouse.outbound.entity.ExitRequest;
 import com.project.warehouse.outbound.entity.ExitRequestLine;
 import com.project.warehouse.outbound.entity.ExitRequestStatus;
@@ -31,21 +35,23 @@ public class ExitRequestService {
 
     private final ExitRequestRepository repository;
     private final StockPort stockPort;
+    private final InboundPort inboundPort;
     private final FefoPicker fefoPicker;
     private final ExitRequestMapper mapper;
     private final Clock clock;
 
     @Autowired
-    public ExitRequestService(ExitRequestRepository repository, StockPort stockPort,
+    public ExitRequestService(ExitRequestRepository repository, StockPort stockPort, InboundPort inboundPort,
                               FefoPicker fefoPicker, ExitRequestMapper mapper) {
-        this(repository, stockPort, fefoPicker, mapper, Clock.systemDefaultZone());
+        this(repository, stockPort, inboundPort, fefoPicker, mapper, Clock.systemDefaultZone());
     }
 
     // used by the tests to fix "today"
-    ExitRequestService(ExitRequestRepository repository, StockPort stockPort,
+    ExitRequestService(ExitRequestRepository repository, StockPort stockPort, InboundPort inboundPort,
                        FefoPicker fefoPicker, ExitRequestMapper mapper, Clock clock) {
         this.repository = repository;
         this.stockPort = stockPort;
+        this.inboundPort = inboundPort;
         this.fefoPicker = fefoPicker;
         this.mapper = mapper;
         this.clock = clock;
@@ -143,9 +149,40 @@ public class ExitRequestService {
         return changeStatus(id, PREPARING);
     }
 
+    // ready only when every pallet was picked
     @Transactional
     public ExitRequestResponse markReady(UUID id) {
-        return changeStatus(id, READY);
+        ExitRequest exitRequest = find(id);
+        checkTransition(exitRequest, READY);
+        long notPicked = exitRequest.getPickingLines().stream().filter(l -> !l.isPicked()).count();
+        if (notPicked > 0) {
+            throw new BusinessRuleException(notPicked + " ligne(s) de préparation non confirmée(s)");
+        }
+        exitRequest.setStatus(READY);
+        return mapper.toResponse(exitRequest);
+    }
+
+    // BF-52: storekeeper confirms a picking line
+    @Transactional
+    public ExitRequestResponse confirmPicking(UUID id, UUID pickingLineId) {
+        ExitRequest exitRequest = find(id);
+        PickingLine line = findPickingLine(exitRequest, pickingLineId);
+        line.setPicked(true);
+        line.setAnomaly(null);
+        return mapper.toResponse(exitRequest);
+    }
+
+    // BF-52: pallet not found or damaged
+    @Transactional
+    public ExitRequestResponse reportAnomaly(UUID id, UUID pickingLineId, ReportAnomalyRequest request) {
+        if (request.reason() == null || request.reason().isBlank()) {
+            throw new BusinessRuleException("Le motif de l'anomalie est obligatoire");
+        }
+        ExitRequest exitRequest = find(id);
+        PickingLine line = findPickingLine(exitRequest, pickingLineId);
+        line.setPicked(false);
+        line.setAnomaly(request.reason().trim());
+        return mapper.toResponse(exitRequest);
     }
 
     // BF-53: one transaction, if one lot fails everything is rolled back
@@ -174,7 +211,17 @@ public class ExitRequestService {
         if (exitRequest.getStatus().isFinal()) {
             throw new BusinessRuleException("Impossible de modifier une demande " + exitRequest.getStatus());
         }
-        // TODO: check that the appointment exists and is of type OUT (task 3)
+        if (request.appointmentId() == null) {
+            throw new BusinessRuleException("Le rendez-vous est obligatoire");
+        }
+        AppointmentInfo appointment = inboundPort.findAppointment(request.appointmentId())
+                .orElseThrow(() -> new NotFoundException("Rendez-vous introuvable : " + request.appointmentId()));
+        if (appointment.type() != AppointmentType.OUT) {
+            throw new BusinessRuleException("Le rendez-vous doit être un rendez-vous de sortie");
+        }
+        if (!appointment.clientId().equals(exitRequest.getClientId())) {
+            throw new BusinessRuleException("Le rendez-vous appartient à un autre client");
+        }
         exitRequest.setAppointmentId(request.appointmentId());
         exitRequest.setTruckId(request.truckId());
         return mapper.toResponse(exitRequest);
@@ -192,6 +239,16 @@ public class ExitRequestService {
             throw new BusinessRuleException(
                     "Transition impossible : " + exitRequest.getStatus() + " -> " + target);
         }
+    }
+
+    private PickingLine findPickingLine(ExitRequest exitRequest, UUID pickingLineId) {
+        if (exitRequest.getStatus() != PREPARING) {
+            throw new BusinessRuleException("La préparation n'est pas en cours (statut " + exitRequest.getStatus() + ")");
+        }
+        return exitRequest.getPickingLines().stream()
+                .filter(l -> l.getId().equals(pickingLineId))
+                .findFirst()
+                .orElseThrow(() -> new NotFoundException("Ligne de préparation introuvable : " + pickingLineId));
     }
 
     private ExitRequest find(UUID id) {
