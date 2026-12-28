@@ -1,5 +1,7 @@
 package com.project.warehouse.outbound.service;
 
+import org.springframework.stereotype.Component;
+
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -7,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 
 // FEFO: we take the lots that expire first
+@Component
 public class FefoPicker {
 
     // same expiry date -> sort by lot number
