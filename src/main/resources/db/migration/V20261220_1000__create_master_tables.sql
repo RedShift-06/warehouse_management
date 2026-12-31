@@ -1,0 +1,48 @@
+CREATE TABLE clients (
+    id BIGSERIAL PRIMARY KEY,
+    code VARCHAR(50) NOT NULL UNIQUE,
+    nom VARCHAR(150) NOT NULL,
+    email VARCHAR(150),
+    telephone VARCHAR(50),
+    adresse TEXT,
+    actif BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE zones (
+    id BIGSERIAL PRIMARY KEY,
+    code VARCHAR(50) NOT NULL UNIQUE,
+    nom VARCHAR(100) NOT NULL,
+    type_zone VARCHAR(50) NOT NULL,
+    capacite_palettes INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE localisations (
+    id BIGSERIAL PRIMARY KEY,
+    code VARCHAR(50) NOT NULL UNIQUE,
+    allee VARCHAR(20),
+    niveau VARCHAR(20),
+    statut VARCHAR(30) NOT NULL DEFAULT 'FREE',
+    zone_id BIGINT NOT NULL REFERENCES zones(id),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE products (
+    id BIGSERIAL PRIMARY KEY,
+    sku VARCHAR(80) NOT NULL UNIQUE,
+    nom VARCHAR(150) NOT NULL,
+    categorie VARCHAR(80),
+    unite_mesure VARCHAR(30) NOT NULL,
+    seuil_alerte INTEGER NOT NULL DEFAULT 0,
+    client_id BIGINT NOT NULL REFERENCES clients(id),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_localisations_zone_id ON localisations(zone_id);
+CREATE INDEX idx_localisations_statut ON localisations(statut);
+CREATE INDEX idx_products_client_id ON products(client_id);
