@@ -80,6 +80,9 @@ public class User extends BaseEntity {
     }
 
     public void removeRole(Role role) {
-        userRoles.removeIf(ur -> ur.getRole().getId().equals(role.getId()));
+        if (role == null || role.getId() == null) {
+            return;
+        }
+        userRoles.removeIf(ur -> ur.getRole() != null && role.getId().equals(ur.getRole().getId()));
     }
 }

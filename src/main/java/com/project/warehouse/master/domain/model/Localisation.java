@@ -49,5 +49,4 @@ public class Localisation extends BaseEntity {
             foreignKey = @ForeignKey(name = "fk_localisations_zone")
     )
     private Zone zone;
-
 }

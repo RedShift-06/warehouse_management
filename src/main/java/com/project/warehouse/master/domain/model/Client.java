@@ -36,4 +36,11 @@ public class Client extends BaseEntity{
     @Column(nullable=false)
     @Builder.Default
     private Boolean actif = true;
+
+    public void setTel(String s) {
+
+    }
+    public Integer getCapacityPalettes() {
+        return 0;
+    }
 }

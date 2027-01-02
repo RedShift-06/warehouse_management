@@ -30,8 +30,6 @@ public class Zone extends BaseEntity {
     private String nom;
     @Column(nullable = false, length=50)
     private String type_zone;
-    @Column(nullable =false)
-    @Builder.Default
-    private int capacity_palettes = 0;
-
+    @Column(name = "capacity_palettes", nullable = false)
+    private Integer capacityPalettes;
 }
